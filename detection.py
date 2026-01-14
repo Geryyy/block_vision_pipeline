@@ -23,8 +23,8 @@ def detect_object(weights_path, image, class_id=0):
     # Predict
     results = model(
         source=img,
-        imgsz=1024,
-        conf=0.1,
+        imgsz=1280,
+        conf=0.5,
         device="0",
         save=False,
         verbose=False

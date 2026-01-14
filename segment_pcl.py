@@ -8,6 +8,19 @@ import open3d as o3d
 import teaserpp_python as teaser
 
 
+
+def render_partial_view(mesh, sensor_origin, radius=5.0):
+    pts = mesh.sample_points_uniformly(number_of_points=50000)
+
+    _, visible = pts.hidden_point_removal(
+        sensor_origin=sensor_origin,
+        radius=radius
+    )
+
+    return pts.select_by_index(visible)
+
+
+
 def register_cad_to_cloud_teaser(
     cad_path: str,
     dst_cloud: o3d.geometry.PointCloud,
@@ -241,6 +254,11 @@ if __name__ == "__main__":
     src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.png"
     src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.ply"
 
+    # src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975163.625873.png"
+    # src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975163.625873.ply"
+
+
+
     # Create a FastSAM model
     model = FastSAM("FastSAM-x.pt")  # or FastSAM-x.pt
 
@@ -261,7 +279,7 @@ if __name__ == "__main__":
     cv2.destroyAllWindows()
 
 
-    results = model(src_img, points=[clicked_coord], labels=[1], device="cuda", retina_masks=True, imgsz=1024, conf=0.5, iou=0.9)
+    results = model(src_img, points=[clicked_coord], labels=[1], device="cuda", retina_masks=True, imgsz=1280, conf=0.5, iou=0.9)
 
     img = cv2.imread(src_img)
     print(f"Number of results: {len(results)}")
@@ -292,6 +310,9 @@ if __name__ == "__main__":
 
 
     pcd = o3d.io.read_point_cloud(src_pcl)
+    pcd, _ = pcd.remove_statistical_outlier(nb_neighbors=10, std_ratio=2.0)
+    pcd, _ = pcd.remove_radius_outlier(nb_points=15, radius=0.1)
+
     pts = np.asarray(pcd.points, dtype=np.float64)
 
     print(f"Loaded point cloud with {pts.shape[0]} points")
@@ -299,7 +320,8 @@ if __name__ == "__main__":
     mask = min_mask.cpu().numpy().astype(np.uint8)
 
     kernel = np.ones((3, 3), np.uint8)   # 3×3 → 1 px erosion
-    mask_eroded = cv2.erode(mask, kernel, iterations=2) # 2 iterations -> 2 px erosion
+    mask_eroded = cv2.erode(mask, kernel, iterations=1) # 2 iterations -> 2 px erosion
+    # mask_eroded = mask  # no erosion
 
     pts_selected = select_points_by_mask(
         pts=pts,
@@ -314,7 +336,7 @@ if __name__ == "__main__":
     pcd_sel = o3d.geometry.PointCloud()
     pcd_sel.points = o3d.utility.Vector3dVector(pts_selected)
 
-
+    # o3d.visualization.draw_geometries([pcd_sel], window_name="Segmented Point Cloud")
     # save selected points
     o3d.io.write_point_cloud("segmented_concrete_block.ply", pcd_sel)
 
@@ -334,15 +356,58 @@ if __name__ == "__main__":
     estimator = PoseEstimator(CAD_PATH, PLY_PATH, intr, K, TARGET_PTS)
 
     dst_cloud = pcd_sel
-    H_init = estimator.find_best_template_teaser(dst_cloud)
+    H_init, template_ls = estimator.find_best_template_teaser(dst_cloud)
     # H_init = enforce_upright_pose_y_up(H_init)
 
     T_m2c = H_init.copy()
 
+
     cad_model = o3d.io.read_triangle_mesh(CAD_PATH)
-    cad_model.transform(T_m2c)
+    cad_pcl = cad_model.sample_points_uniformly(number_of_points=3*TARGET_PTS)
+    cad_pcl.transform(T_m2c)
+    _, visible = cad_pcl.hidden_point_removal(
+        np.array([[0.0], [0.0], [0.0]], dtype=np.float64),
+        5.0
+    )
+    cad_pcl = cad_pcl.select_by_index(visible)
+
+    # cad_pcl.paint_uniform_color([1.0, 0.0, 0.0])  # red
+    # # cad_view_pcl = render_partial_view(cad_model, sensor_origin=T_m2c[:3,3], radius=5.0)
+    # dst_cloud.paint_uniform_color([0.0, 0.0, 1.0])  # blue
+    # o3d.visualization.draw_geometries([dst_cloud, cad_pcl], window_name="Before refinement")
+
+
+    # icp refinement
+
+    icp_result = o3d.pipelines.registration.registration_icp(
+        cad_pcl, dst_cloud, 0.01, np.eye(4),
+        o3d.pipelines.registration.TransformationEstimationPointToPoint()
+    )
+    refined_transform = icp_result.transformation  # refined
+    print("refined_transform:\n", refined_transform)
+    T_m2c_refined = refined_transform @ T_m2c
+
+    # T_m2c = refined_transform 
+
+    # src_templ.paint_uniform_color([1.0, 0.0, 0.0])  # red
+    # dst_cloud.paint_uniform_color([0.0, 0.0, 1.0])  # blue
+    # o3d.visualization.draw_geometries([src_templ, dst_cloud], window_name="Before refinement")  
+    
+
+    # for i, (T, score) in enumerate(template_ls):
+    #     print(f"Template {i}: score={score:.6f}")
+
+    #     cad_model = o3d.io.read_triangle_mesh(CAD_PATH)
+    #     cad_model.transform(T)
+    #     cad_model.paint_uniform_color([0.0, 1.0, 0.0])  # green
+    #     o3d.visualization.draw([dst_cloud, cad_model])
+    
+    cad_model = o3d.io.read_triangle_mesh(CAD_PATH)
+    cad_model.transform(T_m2c   )
+    cad_model2 = o3d.io.read_triangle_mesh(CAD_PATH)
+    cad_model2.transform(T_m2c_refined)
     cad_model.paint_uniform_color([0.0, 1.0, 0.0])  # green
-    o3d.visualization.draw([dst_cloud, cad_model])
+    o3d.visualization.draw([dst_cloud, cad_model, cad_model2])
 
 
 

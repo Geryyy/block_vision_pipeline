@@ -14,17 +14,19 @@ PCD_PLY = "segmented_concrete_block.ply"
 TEMPLATE_DIR = "templates"
 CALIB_YAML = "/home/geraldebmer/Documents/2025-07-14_concrete_blocks/calib_zed2i_to_seyond.yaml"
 
-DIST_THRESH = 0.05
+DIST_THRESH = 0.02
 MAX_PLANES = 3
-MIN_INLIERS = 50
+MIN_INLIERS = 100
 
 ICP_DIST = 0.04
 
 # World frame (after pitch compensation)
 Z_WORLD = np.array([0, -1, 0])   # up (top face)
-X_WORLD = np.array([0,  0, -1])  # forward (front face)
 
 ANGLE_THRESH = np.cos(np.deg2rad(30.0))
+
+# Yaw hypotheses (degrees)
+YAW_DEGS = np.arange(0, 360, 30)   # coarse; refine later if needed
 
 # ------------------------------------------------------------
 # Helpers
@@ -60,11 +62,16 @@ t_start = time.perf_counter()
 pcd = o3d.io.read_point_cloud(PCD_PLY)
 assert not pcd.is_empty()
 
+# remove outliers early
+pcd, _ = pcd.remove_statistical_outlier(20, 2.0)
+
 with open(CALIB_YAML, "r") as f:
     calib = yaml.safe_load(f)
 T_lidar_cam = np.asarray(calib["T"], dtype=float).reshape(4, 4)
 
 T_cam_lidar = np.linalg.inv(T_lidar_cam)
+
+# camera pitch compensation
 T_pitch = np.eye(4)
 T_pitch[:3, :3] = o3d.geometry.get_rotation_matrix_from_xyz([-np.pi / 6, 0, 0])
 
@@ -77,39 +84,46 @@ pcd.paint_uniform_color([0.7, 0.7, 0.7])
 pcd_center = compute_center(pcd)
 
 # ------------------------------------------------------------
-# Extract & classify planes
+# Extract & classify planes (TOP only)
 # ------------------------------------------------------------
 planes = extract_planes(pcd, MAX_PLANES)
 num_planes = len(planes)
 
-if num_planes < 2:
-    raise RuntimeError("Insufficient planes for pose estimation")
+print(f"Detected {num_planes} planes")
+
+if num_planes < 1:
+    raise RuntimeError("No planes detected")
 
 n_top = None
-n_front = None
 
 for plane, pc in planes:
     n = normalize(plane[:3])
+
+    # ensure upward orientation
     if np.dot(n, Z_WORLD) < 0:
         n = -n
 
     if abs(np.dot(n, Z_WORLD)) > ANGLE_THRESH:
         n_top = n
-    elif abs(np.dot(n, X_WORLD)) > ANGLE_THRESH:
-        n_front = n
+        break
 
-if n_top is None or n_front is None:
-    raise RuntimeError("Required planes (top/front) not detected")
+if n_top is None:
+    raise RuntimeError("Top plane not detected")
 
 # ------------------------------------------------------------
-# Build object frame from PCL
+# Build base object frame (roll + pitch fixed, yaw free)
 # ------------------------------------------------------------
 z_cam = normalize(n_top)
-x_cam = normalize(n_front)
-x_cam = normalize(x_cam - np.dot(x_cam, z_cam) * z_cam)
-y_cam = normalize(np.cross(z_cam, x_cam))
 
-R_obs = np.column_stack([x_cam, y_cam, z_cam])
+# choose a stable vector not parallel to z
+tmp = np.array([1.0, 0.0, 0.0])
+if abs(np.dot(tmp, z_cam)) > 0.9:
+    tmp = np.array([0.0, 1.0, 0.0])
+
+x_base = normalize(tmp - np.dot(tmp, z_cam) * z_cam)
+y_base = normalize(np.cross(z_cam, x_base))
+
+R_base = np.column_stack([x_base, y_base, z_cam])
 
 # ------------------------------------------------------------
 # Load templates + metadata
@@ -132,6 +146,9 @@ for ply_path in sorted(glob.glob(f"{TEMPLATE_DIR}/*.ply")):
         "num_faces": meta["num_faces"],
     })
 
+if not templates:
+    raise RuntimeError("No templates loaded")
+
 # ------------------------------------------------------------
 # Select templates by visible face count
 # ------------------------------------------------------------
@@ -140,7 +157,7 @@ if not candidates:
     raise RuntimeError("No matching template candidates")
 
 # ------------------------------------------------------------
-# Global registration + ICP refinement
+# Global init (yaw sweep) + ICP refinement
 # ------------------------------------------------------------
 results = []
 
@@ -148,25 +165,30 @@ for tpl in candidates:
     tpl_pcd = tpl["pcd"]
     tpl_center = compute_center(tpl_pcd)
 
-    # Global init
-    T_init = np.eye(4)
-    T_init[:3, :3] = R_obs
-    T_init[:3, 3] = pcd_center - R_obs @ tpl_center
+    for yaw_deg in YAW_DEGS:
+        yaw = np.deg2rad(yaw_deg)
 
-    # ICP refinement
-    result_icp = o3d.pipelines.registration.registration_icp(
-        tpl_pcd,
-        pcd,
-        ICP_DIST,
-        T_init,
-        o3d.pipelines.registration.TransformationEstimationPointToPlane()
-    )
+        R_yaw = o3d.geometry.get_rotation_matrix_from_axis_angle(z_cam * yaw)
+        R_init = R_yaw @ R_base
 
-    results.append({
-        "name": tpl["name"],
-        "result": result_icp,
-        "tpl": tpl_pcd,
-    })
+        T_init = np.eye(4)
+        T_init[:3, :3] = R_init
+        T_init[:3, 3] = pcd_center - R_init @ tpl_center
+
+        result_icp = o3d.pipelines.registration.registration_icp(
+            tpl_pcd,
+            pcd,
+            ICP_DIST,
+            T_init,
+            o3d.pipelines.registration.TransformationEstimationPointToPlane()
+        )
+
+        results.append({
+            "name": tpl["name"],
+            "yaw_deg": yaw_deg,
+            "result": result_icp,
+            "tpl": tpl_pcd,
+        })
 
 # ------------------------------------------------------------
 # Select best result
@@ -180,15 +202,17 @@ best = max(
 # Timing end
 # ------------------------------------------------------------
 t_end = time.perf_counter()
+
 print(f"\nExecution time: {(t_end - t_start)*1000:.1f} ms")
 print(f"Best template: {best['name']}")
+print(f"Best yaw: {best['yaw_deg']} deg")
 print(
     f"Fitness={best['result'].fitness:.3f}, "
     f"RMSE={best['result'].inlier_rmse:.4f}"
 )
 
 # ------------------------------------------------------------
-# Final visualization only
+# Final visualization
 # ------------------------------------------------------------
 best_vis = copy.deepcopy(best["tpl"])
 best_vis.transform(best["result"].transformation)

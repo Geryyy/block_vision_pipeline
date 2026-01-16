@@ -248,11 +248,11 @@ def select_points_by_mask(
 if __name__ == "__main__":
         
     # Define an inference source
-    # src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765974787.021287.png"
-    # src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765974787.021287.ply"
+    src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765974787.021287.png"
+    src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765974787.021287.ply"
     
-    src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.png"
-    src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.ply"
+    # src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.png"
+    # src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975207.850396.ply"
 
     # src_img = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975163.625873.png"
     # src_pcl = "/home/geraldebmer/Documents/2025-12-17/exported_rgb_pcl/1765975163.625873.ply"
@@ -407,7 +407,8 @@ if __name__ == "__main__":
     cad_model2 = o3d.io.read_triangle_mesh(CAD_PATH)
     cad_model2.transform(T_m2c_refined)
     cad_model.paint_uniform_color([0.0, 1.0, 0.0])  # green
-    o3d.visualization.draw([dst_cloud, cad_model, cad_model2])
+    # o3d.visualization.draw([dst_cloud, cad_model, cad_model2])
+    o3d.visualization.draw([dst_cloud, cad_model])
 
 
 
